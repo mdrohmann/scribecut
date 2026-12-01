@@ -47,6 +47,11 @@ objc2-vision = { version = "0.3.2", default-features = false, features = [
     "VNGeneratePersonSegmentationRequest", "VNObservation",
 ] }
 
+[features]
+# Transcription on the GPU through Vulkan (Linux): `cargo build --release --features vulkan`.
+# Needs the Vulkan headers and `glslc` to build; SCRIBECUT_GPU=off runs it on the CPU again.
+vulkan = ["whisper-rs/vulkan"]
+
 [profile.dev.package."*"]
 opt-level = 3
 

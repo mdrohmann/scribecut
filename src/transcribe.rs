@@ -70,7 +70,11 @@ pub fn transcribe(media: &Path, mut status: impl FnMut(Status) + Send + 'static)
         bail!("no audio in recording");
     }
 
-    let ctx = WhisperContext::new_with_params(&model, WhisperContextParameters::default())
+    let mut ctx_params = WhisperContextParameters::default();
+    // Only builds with a GPU backend (the `vulkan` feature) use it; this turns
+    // it off for comparing with the CPU or working around a driver problem.
+    ctx_params.use_gpu(std::env::var("SCRIBECUT_GPU").map_or(true, |v| v != "off"));
+    let ctx = WhisperContext::new_with_params(&model, ctx_params)
         .context("loading whisper model")?;
     let mut state = ctx.create_state().context("creating whisper state")?;
 

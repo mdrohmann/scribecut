@@ -29,6 +29,13 @@ The Whisper model (`small.en`, ~480 MB) is downloaded on first transcription to
 macOS); set `SCRIBECUT_MODEL=base.en` for a smaller, faster one (or e.g. `small` for
 non-English).
 
+On Linux, build with `--features vulkan` (e.g. `cargo run --release --features vulkan`) to
+transcribe on the GPU through Vulkan, which also works on integrated Intel and AMD graphics and
+leaves the CPU free. It needs the Vulkan headers and the `glslc` shader compiler to build
+(`libvulkan-dev` and `glslc` on Debian/Ubuntu) and a Vulkan driver (Mesa) to run;
+`SCRIBECUT_GPU=off` makes such a build use the CPU. The words come out the same apart from the
+odd word or comma.
+
 ### Linux
 
 GStreamer good/ugly plugins (`pipewiresrc`, `x264enc`, `opusenc`, `matroskamux`), a
