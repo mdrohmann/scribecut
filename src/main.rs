@@ -1,6 +1,7 @@
 mod app;
 mod audio;
 mod capture;
+mod captions;
 mod cutout;
 mod edit_file;
 mod editor;
@@ -20,11 +21,21 @@ mod voiceover;
 fn main() -> eframe::Result {
     gst::init().expect("failed to initialise GStreamer");
     let args: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
-    // `scribecut <video|project> --export <out.mp4>` renders without opening a window.
-    if let [input, flag, out] = args.as_slice()
+    // `scribecut <video|project> --export <out.mp4> [--captions burned|track|off]`
+    // renders without opening a window.
+    if let [input, flag, out, rest @ ..] = args.as_slice()
         && flag.as_os_str() == "--export"
     {
-        if let Err(e) = headless_export(input, out) {
+        let captions = match rest {
+            [] => Some(captions::Mode::default()),
+            [flag, mode] if flag.as_os_str() == "--captions" => mode.to_str().and_then(captions::Mode::parse),
+            _ => None,
+        };
+        let Some(captions) = captions else {
+            eprintln!("usage: scribecut <video|project> --export <out.mp4> [--captions burned|track|off]");
+            std::process::exit(2);
+        };
+        if let Err(e) = headless_export(input, out, captions) {
             eprintln!("export failed: {e:#}");
             std::process::exit(1);
         }
@@ -47,6 +58,19 @@ fn main() -> eframe::Result {
         if let Err(e) = headless_transcribe(input) {
             eprintln!("transcription failed: {e:#}");
             std::process::exit(1);
+        }
+        return Ok(());
+    }
+    // `scribecut <video|edit file> --captions` writes the captions file to correct.
+    if let [input, flag] = args.as_slice()
+        && flag.as_os_str() == "--captions"
+    {
+        match load_project(input).and_then(|p| Ok((captions::write_file(&p)?, p))) {
+            Ok((added, p)) => println!("{} ({added} lines added)", captions::path_for(&p.media).display()),
+            Err(e) => {
+                eprintln!("writing the captions failed: {e:#}");
+                std::process::exit(1);
+            }
         }
         return Ok(());
     }
@@ -106,10 +130,13 @@ fn load_project(input: &std::path::Path) -> anyhow::Result<project::Project> {
     project::Project::load(input)
 }
 
-fn headless_export(input: &std::path::Path, out: &std::path::Path) -> anyhow::Result<()> {
+fn headless_export(input: &std::path::Path, out: &std::path::Path, captions: captions::Mode) -> anyhow::Result<()> {
     let project = load_project(input)?;
-    export::export(&project, out, |p| eprint!("\rexporting {:.0}%", p * 100.0))?;
+    let warnings = export::export(&project, out, captions, |p| eprint!("\rexporting {:.0}%", p * 100.0))?;
     eprintln!();
+    for w in warnings {
+        eprintln!("{w}");
+    }
     Ok(())
 }
 

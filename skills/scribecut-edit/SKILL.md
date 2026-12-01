@@ -80,7 +80,22 @@ Three scripts do the mechanical work; your job is reading the overview and writi
    audio: the title page from 0 to where the screen demo starts (e.g. `"^So this is the
    view"`), the closing page from the last take of the next steps to `"end"`. Check the
    page count with `pdfinfo`.
-6. **Export and verify** in the background (5+ minutes for a ~2 min video):
+6. **Captions.** The export burns captions into the picture by default, from the words
+   heard after the cuts. Correct them first:
+   ```bash
+   $SC <dir>/recording.edit.toml --captions
+   ```
+   writes `<dir>/recording.captions.txt`, one phrase per line with `[from - to]` times. Edit
+   only the text, clean verbatim: fix misheard words and names (read the slides, the screen
+   frames and the project name for spellings - whisper mishears technical terms and turns
+   product and customer names into similar words), spelling, punctuation and capitals; drop
+   "um"/"uh", stutters and false starts; never add words that weren't said or reword what was.
+   Keep a line's words in order; the times map them back to the sound. `--check` reports a
+   line that no longer matches (after a retake) - fix or delete it. Running `--captions`
+   again after new cuts or takes adds lines for the new words and keeps the corrected ones.
+   List every name or word you were unsure of for the user. `finish.py` passes no caption
+   option, so it gets them burned in; for none, export with `$SC ... --export out.mp4 --captions off`.
+7. **Export and verify** in the background (5+ minutes for a ~2 min video):
    ```bash
    python3 -I <skill>/scripts/finish.py <dir>/recording.edit.toml <dir>/<descriptive-name>.mp4 [--limit m:ss]
    ```

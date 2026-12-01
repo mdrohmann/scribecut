@@ -259,7 +259,9 @@ pub struct Editor {
     /// Renders the cleaned-up narration; playback switches to it when done.
     clean_audio_job: Option<Job<Option<PathBuf>>>,
     ctx: egui::Context,
-    export: Option<Job<PathBuf>>,
+    export: Option<Job<(PathBuf, Vec<String>)>>,
+    /// How the next export shows the transcript.
+    captions: crate::captions::Mode,
     message: Option<String>,
     last_scrolled_word: Option<usize>,
 }
@@ -332,6 +334,7 @@ impl Editor {
             clean_audio_job: None,
             ctx: ctx.clone(),
             export: None,
+            captions: crate::captions::Mode::default(),
             message: None,
             last_scrolled_word: None,
         };
@@ -621,9 +624,10 @@ impl Editor {
         }
         let Some(out) = dialog.save_file() else { return };
         let project = self.project.clone();
+        let captions = self.captions;
         self.export = Some(Job::spawn(ctx, "Exporting", move |report| {
-            crate::export::export(&project, &out, |p| report("Exporting".into(), p))?;
-            Ok(out)
+            let warnings = crate::export::export(&project, &out, captions, |p| report("Exporting".into(), p))?;
+            Ok((out, warnings))
         }));
     }
 
@@ -994,7 +998,8 @@ impl Editor {
         {
             self.export = None;
             self.message = Some(match result {
-                Ok(out) => format!("Exported to {}", out.display()),
+                Ok((out, warnings)) if warnings.is_empty() => format!("Exported to {}", out.display()),
+                Ok((out, warnings)) => format!("Exported to {}. {}", out.display(), warnings.join("; ")),
                 Err(e) => format!("Export failed: {e:#}"),
             });
         }
@@ -1425,6 +1430,21 @@ impl Editor {
                 if ui.button("Export…").clicked() {
                     self.start_export(ctx);
                 }
+                egui::ComboBox::from_id_salt("captions")
+                    .selected_text(self.captions.label())
+                    .show_ui(ui, |ui| {
+                        for mode in crate::captions::Mode::ALL {
+                            ui.selectable_value(&mut self.captions, mode, mode.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text(format!(
+                        "How the export shows the transcript. Burned in is what Slack shows; corrections go in {}",
+                        crate::captions::path_for(&self.project.media)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    ));
                 if ui
                     .add_enabled(!self.words.is_empty(), egui::Button::new("Export script…"))
                     .on_hover_text("The transcript after cuts, as Markdown, to re-record from")

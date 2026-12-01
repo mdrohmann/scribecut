@@ -251,8 +251,16 @@ All edit state is plain text next to the video, so you can change it in an edito
   reported in the app and the previous state is kept.
 - `<video>.transcript.txt` – the words, one phrase per line with its time (`[02:19.36] and we want…`),
   to find where things are said. `<video>.transcript.json` has every word's timing.
+- `<video>.captions.txt` – the captions, one phrase per line (`[01:13.45 - 01:19.01] First, in Linux…`).
+  `scribecut <video> --captions` writes it from the words heard in the edited video; correct the text
+  (misheard names, spelling, punctuation) and leave the times, which say which transcribed words a line
+  replaces. Run it again after changing cuts or takes: it adds lines for newly heard words and keeps yours.
+  A line that no longer matches what is heard is reported by `--check` and shown as transcribed.
 - `scribecut <video> --check` – validates the edit file (times, files, PDF pages) and exits non-zero on
-  problems; run it after each change. `--export out.mp4` renders without the UI.
+  problems; run it after each change. `--export out.mp4` renders without the UI, with the captions
+  burned into the picture (`--captions track` for a subtitle track plus `out.srt` instead, `--captions off`
+  for none). The app's export has the same choice next to its Export button. Slack and browsers only
+  show burned-in captions; an `.srt` is what YouTube and LinkedIn take.
 
 Example instruction for an agent: *"In recording.transcript.txt find where I say 'battery decline tab';
 show slides/deck.pdf page 3 from there for 20 seconds, with me in the small window; then run --check."*

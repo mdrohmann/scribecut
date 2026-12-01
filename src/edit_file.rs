@@ -438,7 +438,7 @@ fn to_toml(p: &Project) -> Result<String> {
     Ok(format!("{HEADER}{}", toml::to_string(&f)?))
 }
 
-fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     // A temporary name of its own per write: two writers (a finished
     // transcription and the UI, or two transcriptions of one file) must not
     // share one, or a rename could move the other's half-written file.
@@ -543,6 +543,10 @@ fn migrate(json: &Path) -> Result<Project> {
 /// Problems an agent (or person) should fix after editing; empty if fine.
 pub fn validate(p: &Project) -> Vec<String> {
     let mut problems = Vec::new();
+    match crate::captions::load(&p.media) {
+        Ok(lines) => problems.extend(crate::captions::words(p, &lines).1),
+        Err(e) => problems.push(format!("{e:#}")),
+    }
     let mut check_range = |what: String, start: f64, end: f64| {
         if end - start < 0.01 {
             problems.push(format!("{what}: empty time range ({} - {})", fmt_time(start), fmt_time(end)));

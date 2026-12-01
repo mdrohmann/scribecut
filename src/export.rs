@@ -252,9 +252,10 @@ fn piece_frames(kept: &[Range], fps: f64) -> Vec<u64> {
         .collect()
 }
 
-/// Runs the export, calling `progress` with 0..1. Blocks until done.
-pub fn export(p: &Project, out: &Path, progress: impl FnMut(f32)) -> Result<()> {
-    render(p, out, None, progress)
+/// Runs the export, calling `progress` with 0..1. Blocks until done. Returns
+/// warnings about the captions (corrected lines that no longer match).
+pub fn export(p: &Project, out: &Path, captions: crate::captions::Mode, progress: impl FnMut(f32)) -> Result<Vec<String>> {
+    render(p, out, None, captions, progress)
 }
 
 /// The edited picture of `range` alone (cuts, slides, camera and text as in
@@ -264,11 +265,18 @@ pub fn preview_clip(p: &Project, range: Range, width: u32, out: &Path, progress:
     let mut clip = Project { has_audio: false, voiceovers: Vec::new(), ..p.clone() };
     clip.add_cut(Range::new(0.0, range.start));
     clip.add_cut(Range::new(range.end, clip.duration));
-    render(&clip, out, Some(width), progress)
+    render(&clip, out, Some(width), crate::captions::Mode::Off, progress).map(|_| ())
 }
 
 /// [`export`], or with `small: Some(width)` a quick, small preview.
-fn render(p: &Project, out: &Path, small: Option<u32>, mut progress: impl FnMut(f32)) -> Result<()> {
+fn render(
+    p: &Project,
+    out: &Path,
+    small: Option<u32>,
+    captions: crate::captions::Mode,
+    mut progress: impl FnMut(f32),
+) -> Result<Vec<String>> {
+    use crate::captions::Mode;
     if p.kept_ranges().is_empty() {
         bail!("everything is cut - nothing to export");
     }
@@ -325,12 +333,36 @@ fn render(p: &Project, out: &Path, small: Option<u32>, mut progress: impl FnMut(
     };
     let mut graph =
         filter_graph(p, &clips, &text_files, font.as_deref(), cleanup.as_ref().map(|c| c.chain.as_str()), cutout, sound);
+    let (cues, warnings) = match captions {
+        Mode::Off => Default::default(),
+        _ if !p.has_audio => Default::default(),
+        _ => crate::captions::cues(p)?,
+    };
+    let mut video_out = "[outv]";
+    let mut subtitles = None;
+    if !cues.is_empty() {
+        match captions {
+            Mode::Burned => {
+                let file = tmp.join("captions.ass");
+                std::fs::write(&file, crate::captions::ass(&cues, p.width, p.height))?;
+                let _ = write!(graph, ";[outv]subtitles=filename={}[capv]", quote(&file.display().to_string()));
+                video_out = "[capv]";
+            }
+            Mode::Track => {
+                // Beside the video too: Slack, YouTube and LinkedIn take an uploaded .srt.
+                let file = out.with_extension("srt");
+                std::fs::write(&file, crate::captions::srt(&cues))?;
+                subtitles = Some(file);
+            }
+            Mode::Off => {}
+        }
+    }
     let video_out = match small {
         Some(width) => {
-            let _ = write!(graph, ";[outv]scale='min({width},iw)':-2[small]");
+            let _ = write!(graph, ";{video_out}scale='min({width},iw)':-2[small]");
             "[small]"
         }
-        None => "[outv]",
+        None => video_out,
     };
 
     let mut cmd = crate::media::ffmpeg();
@@ -367,12 +399,24 @@ fn render(p: &Project, out: &Path, small: Option<u32>, mut progress: impl FnMut(
     if let Some(voice) = voice {
         cmd.args(seek_args).arg("-i").arg(voice);
     }
+    // The subtitles are on the export's timeline already: read from the start.
+    let subtitle_input = first_extra
+        + usize::from(matte.is_some())
+        + usize::from(background_image.is_some())
+        + usize::from(voice.is_some());
+    if let Some(srt) = &subtitles {
+        cmd.arg("-i").arg(srt);
+    }
     cmd.args(["-filter_complex", &graph, "-map", video_out]);
     if p.has_audio {
         // Stereo AAC-LC at 48 kHz: what Slack, browsers and phones all play.
         // The microphone track is mono, which some players reject or play on
         // one side only.
         cmd.args(["-map", "[outa]", "-c:a", "aac", "-b:a", "160k", "-ac", "2", "-ar", "48000"]);
+    }
+    if subtitles.is_some() {
+        // MP4's own text track: QuickTime, VLC and phones offer it as subtitles.
+        cmd.args(["-map", &format!("{subtitle_input}:s"), "-c:s", "mov_text"]);
     }
     // H.264 High, 4:2:0, constant frame rate, `avc1` tag, index at the front
     // (`+faststart`): the MP4 flavour Slack and browsers play inline.
@@ -398,7 +442,7 @@ fn render(p: &Project, out: &Path, small: Option<u32>, mut progress: impl FnMut(
         bail!("ffmpeg export failed: {}", String::from_utf8_lossy(&output.stderr));
     }
     progress(1.0);
-    Ok(())
+    Ok(warnings)
 }
 
 #[cfg(test)]
@@ -583,7 +627,7 @@ mod tests {
         assert!(!info.has_audio, "the picture to speak over is silent");
         let out = dir.join("out.mp4");
         let mut last = 0.0;
-        export(&p, &out, |f| last = f).unwrap();
+        export(&p, &out, crate::captions::Mode::Off, |f| last = f).unwrap();
         assert_eq!(last, 1.0);
         let info = crate::media::probe(&out).unwrap();
         assert!((info.duration - 19.0).abs() < 0.15, "duration {}", info.duration);
@@ -638,6 +682,30 @@ mod tests {
         expect(16.0, middle, [0, 255, 0], false, "screen around the camera window");
         expect(1.0, all, [255, 0, 0], false, "no slide at the start");
         expect(9.0, middle, [0, 0, 255], false, "clip only during its range");
+
+        // Captions, over the red slide, from corrected text.
+        let word = |text: &str, start: f64| crate::project::Word { text: text.into(), start, end: start + 0.5 };
+        p.words = vec![word("hello", 2.2), word("um", 2.8), word("wold", 3.3)];
+        std::fs::write(crate::captions::path_for(&p.media), "[00:02.20 - 00:03.80] Hello, world.\n").unwrap();
+        let bottom = (0.45, 0.9, 0.55, 0.96);
+        expect(3.0, bottom, [255, 0, 0], true, "no captions in the first export");
+        let burned = dir.join("burned.mp4");
+        assert!(export(&p, &burned, crate::captions::Mode::Burned, |_| {}).unwrap().is_empty());
+        let got = color(&burned, 3.0, bottom);
+        assert!(!close(got, [255, 0, 0]), "caption box at the bottom: got {got:?}");
+        assert!(close(color(&burned, 3.0, middle), [255, 0, 0]), "the rest of the slide stays");
+        let track = dir.join("track.mp4");
+        export(&p, &track, crate::captions::Mode::Track, |_| {}).unwrap();
+        let srt = std::fs::read_to_string(dir.join("track.srt")).unwrap();
+        assert!(srt.starts_with("1\n00:00:02,200 --> ") && srt.contains("\nHello, world.\n"), "{srt}");
+        let streams = Command::new(crate::media::tool("ffprobe"))
+            .args(["-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0"])
+            .arg(&track)
+            .output()
+            .unwrap()
+            .stdout;
+        assert!(String::from_utf8_lossy(&streams).contains("mov_text"), "subtitle track");
+        assert!(close(color(&track, 3.0, bottom), [255, 0, 0]), "nothing drawn into the picture");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -660,7 +728,7 @@ mod tests {
                 let (a, b) = range.split_once('-').expect("from-to");
                 preview_clip(&p, Range::new(a.parse().unwrap(), b.parse().unwrap()), 960, &out, progress)
             }
-            Err(_) => export(&p, &out, progress),
+            Err(_) => export(&p, &out, crate::captions::Mode::Off, progress).map(|_| ()),
         }
         .unwrap();
         let first = updates.iter().find(|&&(_, f)| f > 0.0);
